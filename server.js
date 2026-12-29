@@ -1465,19 +1465,16 @@ app.get('/api/export-excel', async (req, res) => {
 
     let totalCollected = 0;
     let totalReceivables = 0;
+    const firstDataRow = 4;
 
     filteredData.forEach((item, index) => {
       const itemStatus = (item.status || '').toLowerCase();
       const isExempt = itemStatus === 'disconnected' || itemStatus === 'free' || itemStatus === 'pullout';
       const totalDue = isExempt ? 0 : Math.max(0, (Number(item.previousBalance) || 0) + (Number(item.amount) || 0));
-      
-      let actualPaid = Number(item.amountPaid) || 0;
-      if (itemStatus === 'paid' && actualPaid === 0) {
-        actualPaid = totalDue;
-      }
-      totalCollected += actualPaid;
 
-      if (itemStatus === 'unpaid' || itemStatus === 'reconnected') {
+      if (itemStatus === 'paid') {
+        totalCollected += totalDue;
+      } else if (itemStatus === 'unpaid' || itemStatus === 'reconnected') {
         totalReceivables += totalDue;
       }
 
@@ -1488,11 +1485,11 @@ app.get('/api/export-excel', async (req, res) => {
         item.plan,
         item.collector ? item.collector.split(' ')[0] : '',
         item.dueDate,
-        item.amount,
-        item.previousBalance || 0,
+        Number(item.amount) || 0,
+        Number(item.previousBalance) || 0,
         (item.previousBalanceMonths || 0) + ' mos',
         totalDue,
-        item.status === 'pullout' ? 'PULL OUT' : (item.status || '').toUpperCase()
+        itemStatus === 'pullout' ? 'PULL OUT' : itemStatus.toUpperCase()
       ]);
 
       row.font = { name: 'Arial', size: 10 };
@@ -1516,34 +1513,61 @@ app.get('/api/export-excel', async (req, res) => {
         if (colNumber === 11) {
           cell.alignment = { horizontal: 'center' };
           let colorCode = '047857';
-          if (item.status === 'unpaid') colorCode = 'B91C1C';
-          else if (item.status === 'disconnected') colorCode = 'B45309';
-          else if (item.status === 'reconnected') colorCode = '1D4ED8';
-          else if (item.status === 'pullout') colorCode = '6B21A8';
-          else if (item.status === 'free') colorCode = '0891B2';
+          if (itemStatus === 'unpaid') colorCode = 'B91C1C';
+          else if (itemStatus === 'disconnected') colorCode = 'B45309';
+          else if (itemStatus === 'reconnected') colorCode = '1D4ED8';
+          else if (itemStatus === 'pullout') colorCode = '6B21A8';
+          else if (itemStatus === 'free') colorCode = '0891B2';
           cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: colorCode } };
         }
       });
     });
 
+    const lastDataRow = firstDataRow + filteredData.length - 1;
     sheet.addRow([]);
 
-    const paidRow = sheet.addRow(['', '', '', '', '', '', '', '', 'TOTAL COLLECTED', totalCollected, '']);
+    const paidRow = sheet.addRow([
+      '', '', '', '', '', '', '', '',
+      'Paid (Total Collected)',
+      filteredData.length > 0
+        ? { formula: `SUMIF(K${firstDataRow}:K${lastDataRow},"PAID",J${firstDataRow}:J${lastDataRow})`, result: totalCollected }
+        : 0,
+      'PAID'
+    ]);
     paidRow.font = { name: 'Arial', size: 10, bold: true };
     paidRow.getCell(9).alignment = { horizontal: 'right' };
     paidRow.getCell(10).numFmt = '"₱"#,##0.00';
+    paidRow.getCell(10).alignment = { horizontal: 'right' };
     paidRow.getCell(10).font = { name: 'Arial', size: 10, bold: true, color: { argb: '047857' } };
+    paidRow.getCell(11).alignment = { horizontal: 'center' };
+    paidRow.getCell(11).font = { name: 'Arial', size: 10, bold: true, color: { argb: '047857' } };
 
-    const unpaidRow = sheet.addRow(['', '', '', '', '', '', '', '', 'TOTAL RECEIVABLES', totalReceivables, '']);
+    const unpaidRow = sheet.addRow([
+      '', '', '', '', '', '', '', '',
+      'Unpaid (Total Receivables)',
+      filteredData.length > 0
+        ? {
+            formula: `SUMIF(K${firstDataRow}:K${lastDataRow},"UNPAID",J${firstDataRow}:J${lastDataRow})+SUMIF(K${firstDataRow}:K${lastDataRow},"RECONNECTED",J${firstDataRow}:J${lastDataRow})`,
+            result: totalReceivables
+          }
+        : 0,
+      'UNPAID'
+    ]);
     unpaidRow.font = { name: 'Arial', size: 10, bold: true };
     unpaidRow.getCell(9).alignment = { horizontal: 'right' };
     unpaidRow.getCell(10).numFmt = '"₱"#,##0.00';
+    unpaidRow.getCell(10).alignment = { horizontal: 'right' };
     unpaidRow.getCell(10).font = { name: 'Arial', size: 10, bold: true, color: { argb: 'B91C1C' } };
+    unpaidRow.getCell(11).alignment = { horizontal: 'center' };
+    unpaidRow.getCell(11).font = { name: 'Arial', size: 10, bold: true, color: { argb: 'B91C1C' } };
 
     sheet.columns.forEach(column => {
       let maxLength = 10;
       column.eachCell({ includeEmpty: true }, cell => {
-        const columnLength = cell.value ? cell.value.toString().length : 10;
+        const val = cell.value && typeof cell.value === 'object' && cell.value.result !== undefined
+          ? cell.value.result
+          : cell.value;
+        const columnLength = val ? val.toString().length : 10;
         if (columnLength > maxLength) maxLength = columnLength;
       });
       column.width = maxLength + 5;
